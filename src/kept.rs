@@ -20,7 +20,19 @@ const KEPT_PAGE: usize = 50;
 /// Whether the server asked to slow down (too many requests, or the quota used up), after
 /// the engine's own tries.
 pub(super) fn is_busy(error: &anyhow::Error) -> bool {
-    error.is::<mail::RateLimited>()
+    error.is::<mail::RateLimited>() || gmail_limit_said(error)
+}
+
+/// Gmail's IMAP reply once the account is over its bandwidth limit, which the engine does
+/// not take for one: a bare `NO System Error (Failure)`.
+// ponytail: matched on words here; belongs in nimbra-core's `limited_said`, drop once it's there.
+pub(super) fn gmail_limit_said(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .to_string()
+            .to_ascii_lowercase()
+            .contains("system error (failure)")
+    })
 }
 
 /// A JMAP read that could not get a request slot can wait for the next
@@ -278,6 +290,9 @@ impl Nimbra {
         self.page_failures += 1;
         // A rate limit: tried again quietly, waiting longer each time, never said.
         if waits {
+            if is_busy(&error) {
+                self.cool_down(&self.account_id.clone(), cx);
+            }
             let wait = first_sync::busy_wait(self.page_failures);
             // Never the error's text: it is the server's.
             eprintln!(
@@ -318,6 +333,9 @@ impl Nimbra {
         let busy = self.held_by_limit(&error);
         if busy {
             self.check_failures += 1;
+        }
+        if is_busy(&error) {
+            self.cool_down(&self.account_id.clone(), cx);
         }
         if quiet_failure(busy) {
             eprintln!("nimbra: the server asked to slow down; checking again next time");
@@ -974,6 +992,10 @@ mod tests {
         assert!(is_busy(&anyhow::Error::new(mail::RateLimited)));
         // The words alone are not the server asking to slow down.
         assert!(!is_busy(&anyhow::anyhow!("too many requests")));
+        // Gmail over IMAP, past its bandwidth limit.
+        assert!(is_busy(
+            &anyhow::anyhow!("No Response: System Error (Failure)").context("checking")
+        ));
     }
 
     #[test]
