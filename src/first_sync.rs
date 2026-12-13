@@ -191,6 +191,26 @@ impl Nimbra {
         cx.notify();
     }
 
+    /// A check of `account`'s change feed came back, with `error` if it failed: said in the
+    /// debug log (else never told anywhere), and a limit waited out.
+    pub(super) fn feed_checked(
+        &mut self,
+        account: &str,
+        error: Option<&anyhow::Error>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(error) = error else {
+            return self.cooled(account, cx);
+        };
+        // ponytail: not offline: that one repeats every 30 s while away and says nothing new.
+        if !error.is::<mail::Offline>() {
+            eprintln!("nimbra: checking for new mail failed: {error:#}");
+        }
+        if kept::is_busy(error) {
+            self.cool_down(account, cx);
+        }
+    }
+
     /// `account` answered: its cooldown, if any, is over.
     pub(super) fn cooled(&mut self, account: &str, cx: &mut Context<Self>) {
         if self.cooldowns.remove(account).is_some() {

@@ -1631,10 +1631,8 @@ impl Nimbra {
                         .await
                 };
                 failed = check.is_err();
-                this.update(cx, |this, cx| match &check {
-                    Ok(_) => this.cooled(&account, cx),
-                    Err(error) if kept::is_busy(error) => this.cool_down(&account, cx),
-                    Err(_) => {}
+                this.update(cx, |this, cx| {
+                    this.feed_checked(&account, check.as_ref().err(), cx)
                 })
                 .ok();
                 let Ok((at, changes)) = check else {
@@ -1876,10 +1874,8 @@ impl Nimbra {
                             ))
                         })
                         .await;
-                    this.update(cx, |this, cx| match &checked {
-                        Ok(_) => this.cooled(&id, cx),
-                        Err(error) if kept::is_busy(error) => this.cool_down(&id, cx),
-                        Err(_) => {}
+                    this.update(cx, |this, cx| {
+                        this.feed_checked(&id, checked.as_ref().err(), cx)
                     })
                     .ok();
                     let Ok((at, summaries, extra, changed, unread, woken, rows, faces, counts)) =
