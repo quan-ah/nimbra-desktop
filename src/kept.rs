@@ -35,6 +35,16 @@ pub(super) fn gmail_limit_said(error: &anyhow::Error) -> bool {
     })
 }
 
+/// Gmail's IMAP server hanging up on an account it holds back: the connection closed with
+/// no TLS goodbye, still after the engine tried again on a fresh one, which the engine
+/// reports as offline. Seen beside "System Error (Failure)", each time just after Gmail
+/// had answered, so the network was there. Only meant for Gmail (`Nimbra::limited`).
+pub(super) fn gmail_hung_up(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(|cause| cause.to_string().contains("close_notify"))
+}
+
 /// A JMAP read that could not get a request slot can wait for the next
 /// page or sync attempt. Keep reporting failed edits that were not queued.
 fn retry_read(error: &anyhow::Error) -> bool {
@@ -270,11 +280,12 @@ impl Nimbra {
             } else {
                 Backfill::start
             };
+            let cooling = self.cooling_left(&account).is_some();
             let fill = self
                 .fills
                 .entry(account)
                 .or_insert_with(|| start(client, db, Pace::default()));
-            if busy {
+            if busy || cooling {
                 fill.pause();
             } else {
                 fill.resume();
@@ -286,11 +297,11 @@ impl Nimbra {
     /// again quietly after a pause, longer each time (a rate limit passes), and never said.
     /// Any other failure is said at once.
     pub(super) fn page_failed(&mut self, view: View, error: anyhow::Error, cx: &mut Context<Self>) {
-        let waits = retry_read(&error);
+        let waits = retry_read(&error) || self.limited(&self.account_id, &error);
         self.page_failures += 1;
         // A rate limit: tried again quietly, waiting longer each time, never said.
         if waits {
-            if is_busy(&error) {
+            if self.limited(&self.account_id, &error) {
                 self.cool_down(&self.account_id.clone(), cx);
             }
             let wait = first_sync::busy_wait(self.page_failures);
@@ -334,7 +345,7 @@ impl Nimbra {
         if busy {
             self.check_failures += 1;
         }
-        if is_busy(&error) {
+        if self.limited(&self.account_id, &error) {
             self.cool_down(&self.account_id.clone(), cx);
         }
         if quiet_failure(busy) {
@@ -773,8 +784,16 @@ impl Nimbra {
     /// Whether `error` came of Gmail's limit: it said to slow down, or a check ran out of
     /// time (`TooSlow`) while the account's requests waited on that limit, which is no slow
     /// server. Said and tried again as a slow-down, not as "took too long".
+    /// Whether `account`'s mail service is holding it back: it said so (`is_busy`), or it
+    /// is Gmail over IMAP and its server hung up (`gmail_hung_up`).
+    pub(super) fn limited(&self, account: &str, error: &anyhow::Error) -> bool {
+        is_busy(error)
+            || (gmail_hung_up(error) && self.servers_of(account).is_some_and(|s| s.is_gmail()))
+    }
+
     pub(super) fn held_by_limit(&self, error: &anyhow::Error) -> bool {
         retry_read(error)
+            || self.limited(&self.account_id, error)
             || (error.is::<crate::checking::TooSlow>()
                 && nimbra_core::quota::held_back(&self.account_id))
     }
@@ -996,6 +1015,11 @@ mod tests {
         assert!(is_busy(
             &anyhow::anyhow!("No Response: System Error (Failure)").context("checking")
         ));
+        // Gmail hanging up, as the engine reports it (offline).
+        let hung_up = anyhow::anyhow!("peer closed connection without sending TLS close_notify")
+            .context(mail::Offline);
+        assert!(super::gmail_hung_up(&hung_up) && !is_busy(&hung_up));
+        assert!(!super::gmail_hung_up(&anyhow::Error::new(mail::Offline)));
     }
 
     #[test]

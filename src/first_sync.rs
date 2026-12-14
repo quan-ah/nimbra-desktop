@@ -89,7 +89,7 @@ impl Nimbra {
         }
         self.busy_tries += 1;
         self.busy_slow = slow;
-        if kept::is_busy(error) {
+        if self.limited(&self.account_id, error) {
             self.cool_down(&self.account_id.clone(), cx);
         }
         self.status = Status::Loading;
@@ -171,6 +171,8 @@ impl Nimbra {
                 false,
             );
         }
+        // Its fill of older mail waits too.
+        self.tend_fills(cx);
         // The card counts down each second while a cooldown runs.
         cx.spawn(async move |this, cx| {
             loop {
@@ -206,7 +208,7 @@ impl Nimbra {
         if !error.is::<mail::Offline>() {
             eprintln!("nimbra: checking for new mail failed: {error:#}");
         }
-        if kept::is_busy(error) {
+        if self.limited(account, error) {
             self.cool_down(account, cx);
         }
     }
@@ -215,6 +217,7 @@ impl Nimbra {
     pub(super) fn cooled(&mut self, account: &str, cx: &mut Context<Self>) {
         if self.cooldowns.remove(account).is_some() {
             eprintln!("nimbra: an account held back by a limit answered again");
+            self.tend_fills(cx);
             cx.notify();
         }
     }
