@@ -14,6 +14,16 @@ use nimbra_core::mailstore::{self, Backfill, MailStore, Pace, Window};
 /// How often what is kept is trimmed to the window and the budget while Nimbra runs.
 const UPKEEP_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// The fill's pace for Gmail over IMAP, which has no quota of Nimbra's own to space it (the
+/// Gmail API's has): a page of 50 conversations every 15 s rather than every second. Gmail
+/// held back a 100,000-message account filling at a page a second, and holds an account it
+/// limits for hours (its daily IMAP download is 2,500 MB).
+// ponytail: a fixed pause; a byte budget per day in nimbra-core's fill if 15 s still meets the limit.
+const GMAIL_IMAP_PACE: Pace = Pace {
+    pause: Duration::from_secs(15),
+    longest_wait: Duration::from_secs(10 * 60),
+};
+
 /// A page of the store's rows asked for at once while scrolling.
 const KEPT_PAGE: usize = 50;
 
@@ -281,10 +291,15 @@ impl Nimbra {
                 Backfill::start
             };
             let cooling = self.cooling_left(&account).is_some();
+            let pace = if self.servers_of(&account).is_some_and(|s| s.is_gmail()) {
+                GMAIL_IMAP_PACE
+            } else {
+                Pace::default()
+            };
             let fill = self
                 .fills
                 .entry(account)
-                .or_insert_with(|| start(client, db, Pace::default()));
+                .or_insert_with(|| start(client, db, pace));
             if busy || cooling {
                 fill.pause();
             } else {
